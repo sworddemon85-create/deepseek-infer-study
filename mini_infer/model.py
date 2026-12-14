@@ -131,6 +131,8 @@ class MLA(nn.Module):
         cfg = self.cfg
         B, Tq, _ = h.shape
         Tk = Tq if c_kv_cache is None else c_kv_cache.shape[1] + Tq  # 拼接后的总长度
+        if Tk > cfg.max_seq_len:
+            raise ValueError(f"序列总长度 {Tk} 超过 max_seq_len={cfg.max_seq_len}")
 
         # --- Q ---
         c_q = self.q_norm(self.w_dq(h))                          # [B, Tq, q_lora]
@@ -217,9 +219,10 @@ class DeepseekMoE(nn.Module):
             w = (flat_w[rows] * mask[rows]).sum(-1, keepdim=True)  # 该 token 对 e 的权重
             out.reshape(-1, x.size(-1))[rows] += expert_out * w
 
-        for shared in self.shared_experts:                        # 共享专家常开
+        out = out * self.cfg.routed_scaling_factor
+        for shared in self.shared_experts:                        # 共享专家常开（不受 routed_scaling_factor 缩放）
             out = out + shared(x)
-        return out * self.cfg.routed_scaling_factor
+        return out
 
 
 class TransformerBlock(nn.Module):
@@ -281,7 +284,7 @@ class DeepSeekMini(nn.Module):
     @torch.no_grad()
     def step(self, token: int, c_kv_cache: list, k_rope_cache: list) -> torch.Tensor:
         """增量 decode：输入单个 token id，返回下一 token 的 logits。"""
-        x = torch.tensor([[token]])
+        x = torch.tensor([[token]], dtype=torch.long, device=self.embed.weight.device)
         logits, c_kv_cache[:], k_rope_cache[:] = self.forward(x, c_kv_cache, k_rope_cache)
         return logits[0, -1]
 
